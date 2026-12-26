@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sinyal Kripto Per Jam</title>
+<style>
+:root{--buy:#0f8a55;--sell:#c93636;--wait:#8a6400;--line:#e3e6ea;--mute:#66707c}
+*{box-sizing:border-box}
+body{margin:0;background:#f5f6f8;color:#161a20;font:15px/1.5 system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:16px}
+h1{font-size:22px;margin:4px 0}h2{font-size:17px;margin:24px 0 8px}
+.mute{color:var(--mute);font-size:13px}
+nav{display:flex;gap:6px;margin:12px 0}
+nav button{flex:1;padding:8px 0;border:1px solid var(--line);border-radius:8px;background:#fff;font:600 14px system-ui;color:#161a20}
+nav button.on{background:#161a20;color:#fff}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px;margin-top:10px}
+.big{font-size:40px;font-weight:800;text-align:center}
+.row{display:flex;justify-content:space-between;gap:8px}
+.BELI{color:var(--buy)}.JUAL{color:var(--sell)}.TUNGGU{color:var(--wait)}
+svg{width:100%;height:160px;display:block}
+table{width:100%;border-collapse:collapse;font-size:13px;background:#fff}
+td,th{padding:6px;border-bottom:1px solid var(--line);text-align:right}
+td:first-child,th:first-child{text-align:left}
+</style>
+</head>
+<body>
+<main>
+<h1>Sinyal Demo BTC dan Emas</h1>
+<div class="mute" id="status">Memuat data…</div>
+<nav id="tabs"></nav>
+<div id="panel"></div>
+<h2>Riwayat 24 jam</h2>
+<table><thead><tr><th>Jam</th><th>Sinyal</th><th>Harga</th><th>Hasil</th></tr></thead><tbody id="hist"></tbody></table>
+<p class="mute">MODE DEMO. Target = 0,5× ATR, batas rugi = 2× ATR: sering menang, tapi sekali kalah sekitar 4× lebih besar. Data Binance; emas memakai PAXG (token emas), harganya bisa berbeda dari XAUUSD di Exness. Bukan saran keuangan.</p>
+</main>
+<script>
+const COINS=['BTC','PAXG'];
+const NAMA={BTC:'BTC/USD',PAXG:'Emas (XAU)'};
+const HOLD=24, FEE=0.1; // maksimal 24 jam, biaya/spread perkiraan 0,1%
+function levels(c,i,side){
+  let sum=0;for(let j=i-13;j<=i;j++){const prev=c[j-1].close;sum+=Math.max(c[j].high-c[j].low,Math.abs(c[j].high-prev),Math.abs(c[j].low-prev));}
+  const atr=sum/14,d=side==='BELI'?1:-1,p=c[i].close;
+  return {tp:p+d*0.5*atr,sl:p-d*2*atr};
+}
+function outcome(c,i,side){
+  const {tp,sl}=levels(c,i,side),d=side==='BELI'?1:-1,pct=x=>d*(x/c[i].close-1)*100-FEE;
+  for(let j=i+1;j<=i+HOLD&&j<c.length;j++){
+    // kalau dua-duanya tersentuh di candle yang sama, dihitung rugi
+    if(d>0?c[j].low<=sl:c[j].high>=sl)return pct(sl);
+    if(d>0?c[j].high>=tp:c[j].low<=tp)return pct(tp);
+  }
+  return i+HOLD<c.length?pct(c[i+HOLD].close):null;
+}
+
+function ema(v,n){const k=2/(n+1);let e=v[0];return v.map(x=>e=x*k+e*(1-k));}
+function rsi(v,n){
+  const out=Array(v.length).fill(null);let g=0,l=0;
+  for(let i=1;i<v.length;i++){
+    const d=v[i]-v[i-1],up=Math.max(d,0),dn=Math.max(-d,0);
+    if(i<=n){g+=up/n;l+=dn/n;}else{g=(g*(n-1)+up)/n;l=(l*(n-1)+dn)/n;}
+    if(i>=n)out[i]=l===0?(g===0?50:100):100-100/(1+g/l);
+  }
+  return out;
+}
+function analyze(c){ // c: [{t,close}]
+  const p=c.map(x=>x.close),f=ema(p,9),s=ema(p,21),r=rsi(p,14);
+  // selalu BELI atau JUAL tiap jam; "kuat" kalau RSI ikut mendukung
+  const sig=p.map((_,i)=>i<50?'TUNGGU':f[i]>=s[i]?'BELI':'JUAL');
+  const strong=sig.map((x,i)=>x==='BELI'?r[i]>50&&r[i]<70:x==='JUAL'&&r[i]<50&&r[i]>30);
+  const result=sig.map((x,i)=>x==='TUNGGU'?null:outcome(c,i,x));
+  const done=result.filter(x=>x!==null);
+  return {sig,strong,result,rsi:r,total:done.length,
+    win:done.length?done.filter(x=>x>0).length/done.length*100:0,
+    avg:done.length?done.reduce((a,b)=>a+b,0)/done.length:0};
+}
+
+if(typeof document!=='undefined'){
+const $=id=>document.getElementById(id);
+const num=(x,d=2)=>x.toLocaleString('id-ID',{maximumFractionDigits:d});
+const price=x=>'$'+num(x,x<10?4:2);
+const jam=t=>new Date(t).toLocaleString('id-ID',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
+let data={},selected='BTC';
+
+async function getCandles(coin){
+  const res=await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${coin}USDT&interval=1h&limit=1000`,{cache:'no-store'});
+  if(!res.ok)throw new Error('HTTP '+res.status);
+  const now=Date.now();
+  // buang candle yang belum tutup supaya sinyal tidak berubah-ubah
+  return (await res.json()).filter(k=>k[6]<now).map(k=>({t:k[6]+1,high:+k[2],low:+k[3],close:+k[4]}));
+}
+function render(){
+  $('tabs').innerHTML='';
+  for(const coin of COINS){
+    const el=document.createElement('button');el.textContent=NAMA[coin];
+    if(coin===selected)el.className='on';
+    el.onclick=()=>{selected=coin;render();};
+    $('tabs').appendChild(el);
+  }
+  const d=data[selected];
+  if(!d){$('panel').innerHTML='<div class="card">Data belum tersedia.</div>';$('hist').innerHTML='';return;}
+  const i=d.c.length-1,s=d.a.sig[i],v=d.c.slice(-48).map(x=>x.close);
+  const lo=Math.min(...v),hi=Math.max(...v);
+  const pts=v.map((y,k)=>`${k*300/(v.length-1)},${150-(y-lo)/(hi-lo||1)*140}`).join(' ');
+  let lv='<p class="mute">Belum ada sinyal jelas, jangan masuk dulu.</p>';
+  if(s!=='TUNGGU'){const l=levels(d.c,i,s);
+    lv=`<div class="row"><span>Target</span><b>${price(l.tp)}</b></div><div class="row"><span>Batas rugi</span><b>${price(l.sl)}</b></div>`;}
+  $('panel').innerHTML=`<div class="card"><div class="big ${s}">${s}</div><p style="text-align:center;margin:0 0 8px"><b>${d.a.strong[i]?"Sinyal kuat":"Sinyal lemah, hati-hati"}</b></p>
+    <div class="row"><span>Harga ${NAMA[selected]}</span><b>${price(d.c[i].close)}</b></div>${lv}</div>
+    <div class="card"><svg viewBox="0 0 300 160" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="#2563c9" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
+    <div class="row mute"><span>48 jam terakhir</span><span>${price(lo)} – ${price(hi)}</span></div></div>
+    <div class="card">Menang <b>${num(d.a.win,1)}%</b> dari ${d.a.total} sinyal<div style="font-size:24px;font-weight:800" class="${d.a.avg>0?'BELI':'JUAL'}">${d.a.avg>0?'Masih untung':'RUGI'}: ${num(d.a.avg)}% per sinyal</div><div class="mute">Sudah dipotong biaya. Ini data lalu, bukan jaminan.</div></div>`;
+  $('hist').innerHTML=d.c.map((x,k)=>k).slice(-24).reverse().map(k=>{
+    const r=d.a.result[k],g=d.a.sig[k];
+    const h=r===null?(g==='TUNGGU'?'–':'berjalan'):(r>0?'✅ ':'❌ ')+num(r)+'%';
+    return `<tr><td>${jam(d.c[k].t)}</td><td class="${g}"><b>${g}</b>${d.a.strong[k]?"":" <span class=mute>lemah</span>"}</td><td>${price(d.c[k].close)}</td><td>${h}</td></tr>`;
+  }).join('');
+}
+async function load(){
+  const failed=[];
+  await Promise.all(COINS.map(async coin=>{
+    try{const c=await getCandles(coin);data[coin]={c,a:analyze(c)};}
+    catch(e){delete data[coin];failed.push(coin);}
+  }));
+  render();
+  $('status').textContent=failed.length
+    ?`Gagal memuat ${failed.join(', ')}. Cek internet, akan dicoba lagi 1 menit lagi.`
+    :`Diperbarui ${jam(Date.now())} · otomatis setiap jam`;
+  // jadwal berikutnya: 10 detik setelah pergantian jam
+  setTimeout(load,failed.length?60000:3600000-(Date.now()%3600000)+10000);
+}
+load();
+}
+</script>
+</body>
+</html>
